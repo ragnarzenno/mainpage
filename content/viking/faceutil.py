@@ -1,0 +1,203 @@
+"""Local face pipeline on ONNX (CPU): detect -> identify -> swap -> restore.
+
+Models (FaceFusion builds from huggingface.co/facefusion/models-3.x), dir from $FACE_MODELS:
+  yunet_2023_mar.onnx      face detector + 5 landmarks
+  arcface_w600k_r50.onnx   identity embedding (512-d) — selection and likeness scoring
+  hyperswap_1{a,b,c}_256   face swap 256px (+ own face mask)
+  inswapper_128.onnx       face swap 128px (fallback)
+  gfpgan_1.4 / gpen_bfr_512 / codeformer   face restoration 512px
+  bisenet_resnet_34.onnx   face parsing for region masks
+"""
+from __future__ import annotations
+
+import functools
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import cv2
+import numpy as np
+import onnxruntime as ort
+
+MODELS = Path(os.environ.get("FACE_MODELS", Path(__file__).resolve().parent / "models"))
+
+# 5-point templates (left eye, right eye, nose, mouth left, mouth right), normalized to crop size
+T_ARC112 = np.array([[0.34191607, 0.46157411], [0.65653393, 0.45983393], [0.50022500, 0.64050536],
+                     [0.37097589, 0.82469196], [0.63151696, 0.82325089]], np.float32)
+T_ARC128 = np.array([[0.36167656, 0.40387734], [0.63696719, 0.40235469], [0.50019687, 0.56044219],
+                     [0.38710391, 0.72160547], [0.61507734, 0.72034453]], np.float32)
+T_FFHQ512 = np.array([[0.37691676, 0.46864664], [0.62285697, 0.46912813], [0.50123859, 0.61331904],
+                      [0.39308822, 0.72541100], [0.61150205, 0.72490465]], np.float32)
+
+# bisenet classes: 1 skin, 2/3 brows, 4/5 eyes, 6 glasses, 7/8 ears, 10 nose, 11 mouth, 12/13 lips, 17 hair
+FACE_REGIONS = (1, 2, 3, 4, 5, 10, 11, 12, 13)
+
+
+@functools.lru_cache(None)
+def sess(name: str) -> ort.InferenceSession:
+    so = ort.SessionOptions()
+    so.log_severity_level = 3
+    so.intra_op_num_threads = os.cpu_count() or 4
+    return ort.InferenceSession(str(MODELS / name), so, providers=["CPUExecutionProvider"])
+
+
+@dataclass
+class Face:
+    box: np.ndarray          # x, y, w, h
+    kps: np.ndarray          # 5x2
+    score: float
+    emb: np.ndarray | None = None    # raw arcface embedding
+    nemb: np.ndarray | None = None   # L2-normalized
+    meta: dict = field(default_factory=dict)
+
+
+# ---------------- detection ----------------
+def detect(img: np.ndarray, thr: float = 0.6) -> list[Face]:
+    h, w = img.shape[:2]
+    s = 640.0 / max(h, w)
+    canvas = np.zeros((640, 640, 3), np.uint8)
+    canvas[: round(h * s), : round(w * s)] = cv2.resize(img, (round(w * s), round(h * s)))
+    x = canvas.astype(np.float32).transpose(2, 0, 1)[None]  # BGR 0..255
+    out = sess("yunet_2023_mar.onnx").run(None, {"input": x})
+    boxes, kpss, scores = [], [], []
+    for i, st in enumerate((8, 16, 32)):
+        cls, obj, bb, kp = out[i][0, :, 0], out[i + 3][0, :, 0], out[i + 6][0], out[i + 9][0]
+        sc = np.sqrt(np.clip(cls * obj, 0, 1))
+        keep = np.where(sc >= thr)[0]
+        if not len(keep):
+            continue
+        n = 640 // st
+        gy, gx = np.divmod(np.arange(n * n), n)
+        ax, ay = gx[keep] * st, gy[keep] * st
+        cx, cy = bb[keep, 0] * st + ax, bb[keep, 1] * st + ay
+        w, h = np.exp(bb[keep, 2]) * st, np.exp(bb[keep, 3]) * st
+        boxes.append(np.stack([cx - w / 2, cy - h / 2, w, h], 1))
+        k = kp[keep].reshape(-1, 5, 2) * st + np.stack([ax, ay], 1)[:, None, :]
+        kpss.append(k)
+        scores.append(sc[keep])
+    if not boxes:
+        return []
+    boxes, kpss, scores = np.concatenate(boxes), np.concatenate(kpss), np.concatenate(scores)
+    idx = cv2.dnn.NMSBoxes(boxes.tolist(), scores.tolist(), thr, 0.3)
+    return [Face(box=boxes[i] / s, kps=kpss[i] / s, score=float(scores[i])) for i in np.array(idx).reshape(-1)]
+
+
+# ---------------- geometry ----------------
+def affine(kps: np.ndarray, template: np.ndarray, size: int) -> np.ndarray:
+    m, _ = cv2.estimateAffinePartial2D(kps.astype(np.float32), template * size, method=cv2.RANSAC,
+                                       ransacReprojThreshold=100)
+    return m
+
+
+def warp(img, kps, template, size):
+    m = affine(kps, template, size)
+    crop = cv2.warpAffine(img, m, (size, size), borderMode=cv2.BORDER_REPLICATE, flags=cv2.INTER_AREA)
+    return crop, m
+
+
+def paste(img, crop, m, mask):
+    h, w = img.shape[:2]
+    inv = cv2.invertAffineTransform(m)
+    back = cv2.warpAffine(crop, inv, (w, h), borderMode=cv2.BORDER_REPLICATE)
+    a = cv2.warpAffine(mask.astype(np.float32), inv, (w, h)).clip(0, 1)[..., None]
+    return (img.astype(np.float32) * (1 - a) + back.astype(np.float32) * a).clip(0, 255).astype(np.uint8)
+
+
+def box_mask(size: int, blur: float = 0.3, pad=(0, 0, 0, 0)) -> np.ndarray:
+    amount = int(size * 0.5 * blur)
+    area = max(amount // 2, 1)
+    m = np.ones((size, size), np.float32)
+    t, r, b, l = (max(area, int(size * p / 100)) for p in pad)
+    m[:t, :] = 0
+    m[-b:, :] = 0
+    m[:, :l] = 0
+    m[:, -r:] = 0
+    if amount > 0:
+        m = cv2.GaussianBlur(m, (0, 0), amount * 0.25)
+    return m
+
+
+def region_mask(crop: np.ndarray, regions=FACE_REGIONS) -> np.ndarray:
+    x = cv2.resize(crop, (512, 512))[:, :, ::-1].astype(np.float32) / 255
+    x = (x - [0.485, 0.456, 0.406]) / [0.229, 0.224, 0.225]
+    out = sess("bisenet_resnet_34.onnx").run(None, {"input": x.transpose(2, 0, 1)[None].astype(np.float32)})[0][0]
+    lab = out.argmax(0)
+    m = np.isin(lab, regions).astype(np.float32)
+    m = cv2.resize(m, crop.shape[1::-1])
+    m = cv2.GaussianBlur(m.clip(0, 1), (0, 0), 5)
+    return m.clip(0.5, 1) * 2 - 1  # sharpen edge a bit, keep soft transition
+
+
+# ---------------- identity ----------------
+def embed(img, face: Face) -> Face:
+    crop, _ = warp(img, face.kps, T_ARC112, 112)
+    x = (crop.astype(np.float32) / 127.5 - 1)[:, :, ::-1].transpose(2, 0, 1)[None]
+    e = sess("arcface_w600k_r50.onnx").run(None, {"input": np.ascontiguousarray(x)})[0][0]
+    face.emb, face.nemb = e, e / np.linalg.norm(e)
+    return face
+
+
+def cos(a, b) -> float:
+    return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))
+
+
+def quality(img, face: Face) -> dict:
+    """size (inter-ocular px), sharpness, frontal-ness (0..1), eyes level."""
+    le, re, nose, ml, mr = face.kps
+    iod = float(np.linalg.norm(re - le))
+    crop, _ = warp(img, face.kps, T_ARC112, 112)
+    sharp = float(cv2.Laplacian(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())
+    mid = (le + re) / 2
+    yaw = abs(float(np.dot(nose - mid, (re - le) / (iod + 1e-6)))) / (iod + 1e-6)  # 0 = frontal
+    roll = abs(np.degrees(np.arctan2(re[1] - le[1], re[0] - le[0])))
+    return {"iod": iod, "sharp": sharp, "yaw": yaw, "roll": float(roll)}
+
+
+# ---------------- swap ----------------
+@functools.lru_cache(None)
+def _emap():
+    import onnx
+    from onnx import numpy_helper
+    return numpy_helper.to_array(onnx.load(str(MODELS / "inswapper_128.onnx")).graph.initializer[-1])
+
+
+def swap(img, target: Face, src_emb: np.ndarray, model="hyperswap_1a_256", use_region=True,
+         blur=0.3, pad=(0, 0, 0, 0)) -> np.ndarray:
+    """src_emb: raw (unnormalized) mean arcface embedding of the identity."""
+    if model.startswith("hyperswap"):
+        size, tmpl = 256, T_ARC128
+        crop, m = warp(img, target.kps, tmpl, size)
+        x = ((crop[:, :, ::-1].astype(np.float32) / 255) - 0.5) / 0.5
+        src = (src_emb / np.linalg.norm(src_emb))[None].astype(np.float32)
+        out, omask = sess(model + ".onnx").run(None, {"source": src, "target": x.transpose(2, 0, 1)[None]})
+        res = (out[0].transpose(1, 2, 0) * 0.5 + 0.5).clip(0, 1)[:, :, ::-1] * 255
+        mask = np.minimum(box_mask(size, blur, pad), omask[0, 0].clip(0, 1))
+    else:
+        size, tmpl = 128, T_ARC128
+        crop, m = warp(img, target.kps, tmpl, size)
+        x = crop[:, :, ::-1].astype(np.float32) / 255
+        src = (np.dot(src_emb[None], _emap()) / np.linalg.norm(src_emb)).astype(np.float32)
+        out = sess("inswapper_128.onnx").run(None, {"target": x.transpose(2, 0, 1)[None], "source": src})[0]
+        res = out[0].transpose(1, 2, 0).clip(0, 1)[:, :, ::-1] * 255
+        mask = box_mask(size, blur, pad)
+    if use_region:
+        mask = np.minimum(mask, region_mask(res.astype(np.uint8)))
+    return paste(img, res.astype(np.uint8), m, mask)
+
+
+# ---------------- restore ----------------
+def restore(img, face: Face, model="gfpgan_1.4", blend=0.8, weight=0.7) -> np.ndarray:
+    crop, m = warp(img, face.kps, T_FFHQ512, 512)
+    x = ((crop[:, :, ::-1].astype(np.float32) / 255) - 0.5) / 0.5
+    feeds = {"input": x.transpose(2, 0, 1)[None]}
+    if model == "codeformer":
+        feeds["weight"] = np.array(weight, dtype=np.float64)
+    out = sess(model + ".onnx").run(None, feeds)[0][0]
+    res = ((out.clip(-1, 1) + 1) / 2).transpose(1, 2, 0)[:, :, ::-1] * 255
+    res = cv2.addWeighted(crop.astype(np.float32), 1 - blend, res.astype(np.float32), blend, 0)
+    return paste(img, res.clip(0, 255).astype(np.uint8), m, box_mask(512, 0.3))
+
+
+def main_face(img, thr=0.6) -> Face | None:
+    faces = detect(img, thr)
+    return max(faces, key=lambda f: f.box[2] * f.box[3]) if faces else None
