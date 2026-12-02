@@ -116,11 +116,15 @@ def cmd_pick(a):
     print("good", len(good), "picks", len(picks), "self-sim top40 %.3f" % np.mean([r["csim"] for r in good[:40]]))
 
 
-def finalize(base_img, src, C, chain, blur=0.3, enh="gpen_bfr_512", blend=0.75):
+def finalize(base_img, src, C, chain, blur=0.3, enh="gpen_bfr_512", blend=0.75, overlays=True, clarity=0.35):
     img = base_img
     for m in chain.split("+"):
         img = fu.swap(img, fu.main_face(img), src, m, blur=blur)
     img = fu.restore(img, fu.main_face(img), enh, blend=blend)
+    if overlays:
+        img = fu.keep_overlays(img, base_img, fu.main_face(img))
+    if clarity:
+        img = fu.clarity(img, fu.main_face(img), clarity)
     return img, fu.cos(C, fu.embed(img, fu.main_face(img)).nemb)
 
 

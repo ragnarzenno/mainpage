@@ -230,6 +230,33 @@ def restore(img, face: Face, model="gfpgan_1.4", blend=0.8, weight=0.7) -> np.nd
     return paste(img, res.clip(0, 255).astype(np.uint8), m, box_mask(512, 0.3))
 
 
+def keep_overlays(result, base, face: Face, drop=22, max_chroma=22) -> np.ndarray:
+    """Bring back dark low-chroma marks of the base (war paint, ash, tattoos) on skin only."""
+    crop_r, m = warp(result, face.kps, T_FFHQ512, 512)
+    crop_b, _ = warp(base, face.kps, T_FFHQ512, 512)
+    lr = cv2.cvtColor(crop_r, cv2.COLOR_BGR2LAB).astype(np.float32)
+    lb = cv2.cvtColor(crop_b, cv2.COLOR_BGR2LAB).astype(np.float32)
+    chroma = np.hypot(lb[..., 1] - 128, lb[..., 2] - 128)
+    mark = ((lr[..., 0] - lb[..., 0]) > drop) & (chroma < max_chroma)
+    skin = region_mask(crop_r, (1,)) > 0.5
+    a = (mark & skin).astype(np.uint8)
+    a = cv2.morphologyEx(a, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    a = cv2.GaussianBlur(a.astype(np.float32), (0, 0), 3)
+    if a.max() < 0.1:
+        return result
+    return paste(result, crop_b, m, a.clip(0, 1))
+
+
+def clarity(img, face: Face, amount=0.35, radius=6) -> np.ndarray:
+    """Local contrast on the face (unsharp on L) to keep a hard, gritty look after restoration."""
+    crop, m = warp(img, face.kps, T_FFHQ512, 512)
+    lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB).astype(np.float32)
+    blur = cv2.GaussianBlur(lab[..., 0], (0, 0), radius)
+    lab[..., 0] = (lab[..., 0] + amount * (lab[..., 0] - blur)).clip(0, 255)
+    out = cv2.cvtColor(lab.astype(np.uint8), cv2.COLOR_LAB2BGR)
+    return paste(img, out, m, box_mask(512, 0.4))
+
+
 def main_face(img, thr=0.6) -> Face | None:
     faces = detect(img, thr)
     return max(faces, key=lambda f: f.box[2] * f.box[3]) if faces else None
