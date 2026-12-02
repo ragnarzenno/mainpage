@@ -37,7 +37,7 @@ FACE_REGIONS = (1, 2, 3, 4, 5, 10, 11, 12, 13)
 def sess(name: str) -> ort.InferenceSession:
     so = ort.SessionOptions()
     so.log_severity_level = 3
-    so.intra_op_num_threads = os.cpu_count() or 4
+    so.intra_op_num_threads = int(os.environ.get("FACE_THREADS", os.cpu_count() or 4))
     return ort.InferenceSession(str(MODELS / name), so, providers=["CPUExecutionProvider"])
 
 
@@ -219,7 +219,9 @@ def swap(img, target: Face, src_emb: np.ndarray, model="hyperswap_1b_256", use_r
 
 # ---------------- restore ----------------
 def restore(img, face: Face, model="gfpgan_1.4", blend=0.8, weight=0.7) -> np.ndarray:
-    crop, m = warp(img, face.kps, T_FFHQ512, 512)
+    size = sess(model + ".onnx").get_inputs()[0].shape[2]
+    size = size if isinstance(size, int) else 512
+    crop, m = warp(img, face.kps, T_FFHQ512, size)
     x = ((crop[:, :, ::-1].astype(np.float32) / 255) - 0.5) / 0.5
     feeds = {"input": x.transpose(2, 0, 1)[None]}
     if model == "codeformer":
@@ -227,13 +229,13 @@ def restore(img, face: Face, model="gfpgan_1.4", blend=0.8, weight=0.7) -> np.nd
     out = sess(model + ".onnx").run(None, feeds)[0][0]
     res = ((out.clip(-1, 1) + 1) / 2).transpose(1, 2, 0)[:, :, ::-1] * 255
     res = cv2.addWeighted(crop.astype(np.float32), 1 - blend, res.astype(np.float32), blend, 0)
-    return paste(img, res.clip(0, 255).astype(np.uint8), m, box_mask(512, 0.3))
+    return paste(img, res.clip(0, 255).astype(np.uint8), m, box_mask(size, 0.3))
 
 
-def keep_overlays(result, base, face: Face, drop=22, max_chroma=22) -> np.ndarray:
+def keep_overlays(result, base, face: Face, drop=22, max_chroma=22, size=512) -> np.ndarray:
     """Bring back dark low-chroma marks of the base (war paint, ash, tattoos) on skin only."""
-    crop_r, m = warp(result, face.kps, T_FFHQ512, 512)
-    crop_b, _ = warp(base, face.kps, T_FFHQ512, 512)
+    crop_r, m = warp(result, face.kps, T_FFHQ512, size)
+    crop_b, _ = warp(base, face.kps, T_FFHQ512, size)
     lr = cv2.cvtColor(crop_r, cv2.COLOR_BGR2LAB).astype(np.float32)
     lb = cv2.cvtColor(crop_b, cv2.COLOR_BGR2LAB).astype(np.float32)
     chroma = np.hypot(lb[..., 1] - 128, lb[..., 2] - 128)
@@ -247,14 +249,50 @@ def keep_overlays(result, base, face: Face, drop=22, max_chroma=22) -> np.ndarra
     return paste(result, crop_b, m, a.clip(0, 1))
 
 
-def clarity(img, face: Face, amount=0.35, radius=6) -> np.ndarray:
+def clarity(img, face: Face, amount=0.35, radius=6, size=512) -> np.ndarray:
     """Local contrast on the face (unsharp on L) to keep a hard, gritty look after restoration."""
-    crop, m = warp(img, face.kps, T_FFHQ512, 512)
+    crop, m = warp(img, face.kps, T_FFHQ512, size)
     lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB).astype(np.float32)
     blur = cv2.GaussianBlur(lab[..., 0], (0, 0), radius)
     lab[..., 0] = (lab[..., 0] + amount * (lab[..., 0] - blur)).clip(0, 255)
     out = cv2.cvtColor(lab.astype(np.uint8), cv2.COLOR_LAB2BGR)
-    return paste(img, out, m, box_mask(512, 0.4))
+    return paste(img, out, m, box_mask(size, 0.4))
+
+
+def upscale(img, model="nomos8k_sc_x4", tile=256, overlap=24, scale=4) -> np.ndarray:
+    """Tiled x4 super-resolution (FaceFusion frame-enhancer models), feathered tile blending."""
+    s = sess(model + ".onnx")
+    fixed = s.get_inputs()[0].shape[2]
+    if isinstance(fixed, int):
+        tile = fixed
+    h, w = img.shape[:2]
+    step = tile - 2 * overlap
+    pad = cv2.copyMakeBorder(img, overlap, overlap + tile, overlap, overlap + tile, cv2.BORDER_REFLECT_101)
+    out = np.zeros(((h + 2 * overlap + tile) * scale, (w + 2 * overlap + tile) * scale, 3), np.float32)
+    wsum = np.zeros(out.shape[:2] + (1,), np.float32)
+    ramp = np.minimum(np.arange(tile * scale) + 1, np.arange(tile * scale)[::-1] + 1).astype(np.float32)
+    wt = np.minimum(np.minimum.outer(ramp, ramp), overlap * scale)[..., None] + 1e-3
+    for y in range(0, h + overlap, step):
+        for x in range(0, w + overlap, step):
+            t = pad[y:y + tile, x:x + tile]
+            inp = (t[:, :, ::-1].astype(np.float32) / 255).transpose(2, 0, 1)[None]
+            o = s.run(None, {s.get_inputs()[0].name: inp})[0][0].transpose(1, 2, 0)[:, :, ::-1] * 255
+            out[y * scale:(y + tile) * scale, x * scale:(x + tile) * scale] += o.clip(0, 255) * wt
+            wsum[y * scale:(y + tile) * scale, x * scale:(x + tile) * scale] += wt
+    out = out / np.maximum(wsum, 1e-6)
+    o = overlap * scale
+    return out[o:o + h * scale, o:o + w * scale].clip(0, 255).astype(np.uint8)
+
+
+def film_grain(img, strength=3.0, size=1.0, seed=0) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    n = rng.normal(0, 1, img.shape[:2]).astype(np.float32)
+    if size > 0:
+        n = cv2.GaussianBlur(n, (0, 0), size)
+        n /= n.std() + 1e-6
+    lum = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255
+    amp = strength * (0.6 + 0.8 * lum * (1 - lum) * 4) / 1.4  # strongest in midtones
+    return (img.astype(np.float32) + (n * amp)[..., None]).clip(0, 255).astype(np.uint8)
 
 
 def main_face(img, thr=0.6) -> Face | None:

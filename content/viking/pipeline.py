@@ -116,7 +116,7 @@ def cmd_pick(a):
     print("good", len(good), "picks", len(picks), "self-sim top40 %.3f" % np.mean([r["csim"] for r in good[:40]]))
 
 
-def finalize(base_img, src, C, chain, blur=0.3, enh="gpen_bfr_512", blend=0.75, overlays=True, clarity=0.35):
+def finalize(base_img, src, C, chain, blur=0.3, enh="gpen_bfr_512", blend=0.75, overlays=False, clarity=0.0):
     img = base_img
     for m in chain.split("+"):
         img = fu.swap(img, fu.main_face(img), src, m, blur=blur)
@@ -126,6 +126,21 @@ def finalize(base_img, src, C, chain, blur=0.3, enh="gpen_bfr_512", blend=0.75, 
     if clarity:
         img = fu.clarity(img, fu.main_face(img), clarity)
     return img, fu.cos(C, fu.embed(img, fu.main_face(img)).nemb)
+
+
+def finish4k(img, base_img, src, C, long_side=3840, sr="nomos8k_sc_x4", hires_swap=True, grain=2.2):
+    """base-res result -> x4 SR -> identity re-imposed at hi-res -> GPEN-1024 face detail -> grain."""
+    up = fu.upscale(img, sr, tile=128, overlap=12)
+    h, w = up.shape[:2]
+    if max(h, w) > long_side:
+        s = long_side / max(h, w)
+        up = cv2.resize(up, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA)
+    if hires_swap:
+        up = fu.swap(up, fu.main_face(up), src, "hyperswap_1b_256", boost=1024, blur=0.4)
+    up = fu.restore(up, fu.main_face(up), "gpen_bfr_1024", blend=0.65)
+    # keep_overlays/clarity are opt-in: on 4K they created seams at beard/mask borders
+    up = fu.film_grain(up, grain, 1.0)
+    return up, fu.cos(C, fu.embed(up, fu.main_face(up)).nemb)
 
 
 def cmd_compose(a):
@@ -141,6 +156,10 @@ def cmd_compose(a):
         name = os.path.splitext(os.path.basename(b))[0]
         cv2.imwrite(f"{a.work}/final/BEST_{name}.png", best[0])
         print(f"{name}: {best[1]:.3f} via {best[2]}", flush=True)
+        if a.k4:
+            img4, s4 = finish4k(best[0], base, src, C)
+            cv2.imwrite(f"{a.work}/final/4K_{name}.jpg", img4, [cv2.IMWRITE_JPEG_QUALITY, 95])
+            print(f"{name}: 4K {img4.shape[1]}x{img4.shape[0]} sim {s4:.3f}", flush=True)
 
 
 def main():
@@ -157,6 +176,7 @@ def main():
     p.add_argument("-n", type=int, default=24)
     c = sp.add_parser("compose")
     c.add_argument("--work", required=True)
+    c.add_argument("--k4", action="store_true", help="also produce 4K finish")
     c.add_argument("bases", nargs="+")
     a = ap.parse_args()
     {"scan": cmd_scan, "pick": cmd_pick, "compose": cmd_compose}[a.cmd](a)
