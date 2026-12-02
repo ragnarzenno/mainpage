@@ -35,7 +35,8 @@ MODELS = {
 }
 MAX_REFS = 4          # API accepts input_image_0..input_image_3
 REF_MAX_SIDE = 511    # klein-9b: every input image must be < 512x512
-DEFAULT_STYLE = HERE.parent.parent / "me.jpg"
+DEFAULT_STYLE = next((p for p in (HERE / "style_ref.jpg", HERE.parent.parent / "me.jpg") if p.exists()),
+                     HERE / "style_ref.jpg")
 
 
 def load_scenes() -> dict:
