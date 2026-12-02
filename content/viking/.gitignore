@@ -1,0 +1,5 @@
+# personal face photos and generated images never go to the public repo
+refs/*
+!refs/.gitkeep
+out/
+__pycache__/

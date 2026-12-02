@@ -1,0 +1,26 @@
+{
+  "jarl": {
+    "title": "Ярл в метель",
+    "prompt": "Brutal 9th-century Norse jarl, close-up chest-up portrait, long braided beard with iron rings, braids with leather bindings, shaved temples, fresh blood rune scar across the forehead, white wolf-fur mantle over dark chainmail, gold Norse brooch, heavy snowstorm, cold blue-grey sky, piercing stare into the camera."
+  },
+  "raid": {
+    "title": "Набег",
+    "prompt": "Savage Viking raider in the middle of battle, mud and blood on the face, war paint across the eyes, battered round shield and bearded axe, burning longships and smoke behind, embers flying, rain, orange firelight against dark night, roaring battle cry, medium shot."
+  },
+  "throne": {
+    "title": "На троне",
+    "prompt": "Viking king seated on a carved wooden throne in a dark longhouse, bear pelt on the shoulders, iron crown, rings of hack-silver, sword across the knees, flickering hearth fire, smoke beams through roof gaps, ravens on the throne, calm menacing gaze, low camera angle."
+  },
+  "fjord": {
+    "title": "Нос драккара",
+    "prompt": "Viking warlord standing at the dragon-headed prow of a longship crossing a stormy fjord, wind in the hair and beard, spray of icy water, wet leather and chainmail, steep black cliffs and low storm clouds, rim light from a break in the clouds, wide cinematic shot, face clearly visible."
+  },
+  "berserker": {
+    "title": "Берсерк",
+    "prompt": "Berserker warrior wearing a wolf-head pelt as a hood, bare scarred shoulders with Norse knotwork tattoos, ash and blood smeared on the face, two axes, frozen forest at dusk, breath steam in the cold air, wild intense eyes, close-up."
+  },
+  "odin": {
+    "title": "Взгляд Одина",
+    "prompt": "Mythic Norse chieftain in a dark hooded cloak, two ravens on the shoulders, runic carvings glowing faintly behind, standing stones in the mist, moonlight, silver beard braids, ancient and powerful presence, dramatic portrait."
+  }
+}
