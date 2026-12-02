@@ -41,3 +41,22 @@ export CF_ACCOUNT_ID=... CF_API_TOKEN=...
 
 Ограничения: модерация Workers AI режет «blood», оружие, иногда шторм/море — менять сид/формулировку.
 Лимит 10k neurons/сутки ≈ 7 картинок 9b 1MP; сброс 00:00 UTC.
+
+## v3: локальная генерация + 4K (журнальный фотореализм)
+**Базы без лимитов, на CPU** — stable-diffusion.cpp (`pip download --no-binary :all: stable-diffusion-cpp-python`,
+собрать `cmake --build build --target sd-cli`), веса:
+`leejet/FLUX.2-klein-9B-GGUF/flux-2-klein-9b-Q4_0.gguf`, `unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf`,
+`Comfy-Org/Flux-2-Klein-9B/split_files/vae/flux2-vae.safetensors`.
+```
+sd-cli --diffusion-model flux-2-klein-9b-Q4_0.gguf --vae flux2-vae.safetensors --llm Qwen3-8B-Q4_K_M.gguf \
+  -p "Editorial magazine portrait photograph ... Shot on Hasselblad X2D, 90mm f/2 ..." \
+  --cfg-scale 1.0 --steps 4 -W 768 -H 960 -s SEED -t 4 --diffusion-fa --mmap -o base.png
+```
+4 ядра: ~30 мин/база, ~12 ГБ RAM — **не запускать параллельно со swap/4K** (OOM), только последовательно.
+
+**4K-финиш** `pipeline.py compose --k4 --work W base.png` (~6 мин CPU): swap (inswapper→hyperswap, маска = разметка
+базы ∩ результата, зона верхней губы из свопа, перенос светотени σ=boost/8) → GPEN-512 только по зонам лица →
+nomos8k_sc ×4 → повторный hyperswap 1024 + GPEN-1024 (берётся лучший по ArcFace) → выравнивание тона кожи → зерно.
+Модели доп.: `nomos8k_sc_x4.onnx`, `gpen_bfr_1024.onnx` (facefusion/models-3.0.0).
+
+Правила баз: крупный план, без раскраски/тату на лице (своп их размазывает), без предметов, перекрывающих глаза.
