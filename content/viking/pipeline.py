@@ -21,7 +21,7 @@ import numpy as np
 
 import faceutil as fu
 
-SWAP_CHAINS = ["inswapper_128+hyperswap_1b_256", "inswapper_128", "hyperswap_1b_256"]
+SWAP_CHAINS = ["inswapper_128+hyperswap_1b_256", "hyperswap_1b_256+hyperswap_1b_256"]
 
 
 def cmd_scan(a):
@@ -119,7 +119,7 @@ def cmd_pick(a):
 def finalize(base_img, src, C, chain, blur=0.3, enh="gpen_bfr_512", blend=0.75, overlays=False, clarity=0.0):
     img = base_img
     for m in chain.split("+"):
-        img = fu.swap(img, fu.main_face(img), src, m, blur=blur)
+        img = fu.swap(img, fu.main_face(img), src, m, blur=blur, relight=0.5)
     img = fu.restore(img, fu.main_face(img), enh, blend=blend)
     if overlays:
         img = fu.keep_overlays(img, base_img, fu.main_face(img))
@@ -135,9 +135,11 @@ def finish4k(img, base_img, src, C, long_side=3840, sr="nomos8k_sc_x4", hires_sw
     if max(h, w) > long_side:
         s = long_side / max(h, w)
         up = cv2.resize(up, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA)
+    cands = [fu.restore(up, fu.main_face(up), "gpen_bfr_1024", blend=0.65)]
     if hires_swap:
-        up = fu.swap(up, fu.main_face(up), src, "hyperswap_1b_256", boost=1024, blur=0.4)
-    up = fu.restore(up, fu.main_face(up), "gpen_bfr_1024", blend=0.65)
+        hs = fu.swap(up, fu.main_face(up), src, "hyperswap_1b_256", boost=1024, blur=0.4, relight=0.5)
+        cands.append(fu.restore(hs, fu.main_face(hs), "gpen_bfr_1024", blend=0.65))
+    up = max(cands, key=lambda im: fu.cos(C, fu.embed(im, fu.main_face(im)).nemb))
     # keep_overlays/clarity are opt-in: on 4K they created seams at beard/mask borders
     up = fu.film_grain(up, grain, 1.0)
     return up, fu.cos(C, fu.embed(up, fu.main_face(up)).nemb)

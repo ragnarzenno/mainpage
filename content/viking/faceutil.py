@@ -184,6 +184,15 @@ def color_match(res, ref, weight_mask, strength=(0.6, 1.0, 1.0)):
     return cv2.cvtColor(a.clip(0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR).astype(np.float32)
 
 
+def transfer_shading(res, ref, alpha=0.6, sigma=24.0):
+    """Move low-frequency lighting (key/fill/shadow shape) of the target onto the swapped face."""
+    a = cv2.cvtColor(res.clip(0, 255).astype(np.uint8), cv2.COLOR_BGR2LAB).astype(np.float32)
+    b = cv2.cvtColor(ref.clip(0, 255).astype(np.uint8), cv2.COLOR_BGR2LAB).astype(np.float32)
+    la, lb = cv2.GaussianBlur(a[..., 0], (0, 0), sigma), cv2.GaussianBlur(b[..., 0], (0, 0), sigma)
+    a[..., 0] = (a[..., 0] + alpha * (lb - la)).clip(0, 255)
+    return cv2.cvtColor(a.astype(np.uint8), cv2.COLOR_LAB2BGR).astype(np.float32)
+
+
 def _swap_tile(tile_bgr, model, src_emb):
     """tile_bgr float 0..255 -> (result bgr 0..255, mask or None)."""
     if model.startswith("hyperswap"):
@@ -198,7 +207,7 @@ def _swap_tile(tile_bgr, model, src_emb):
 
 
 def swap(img, target: Face, src_emb: np.ndarray, model="hyperswap_1b_256", use_region=True,
-         blur=0.3, pad=(0, 0, 0, 0), boost: int = 512) -> np.ndarray:
+         blur=0.3, pad=(0, 0, 0, 0), boost: int = 512, relight: float = 0.0) -> np.ndarray:
     """src_emb: raw (unnormalized) mean arcface embedding of the identity.
     boost: working resolution (multiple of model size) — FaceFusion-style pixel boost."""
     size = 256 if model.startswith("hyperswap") else 128
@@ -212,13 +221,15 @@ def swap(img, target: Face, src_emb: np.ndarray, model="hyperswap_1b_256", use_r
     mask = box_mask(boost, blur, pad)
     if masks[0] is not None:
         mask = np.minimum(mask, _explode(np.stack(masks)[..., None], size, k)[..., 0])
-    if use_region:
-        mask = np.minimum(mask, region_mask(res.clip(0, 255).astype(np.uint8)))
+    if relight:
+        res = transfer_shading(res, crop.astype(np.float32), relight, sigma=boost / 20)
+    if use_region:  # parse BOTH: occluders on the target (circlets, hands, hair) stay untouched
+        mask = np.minimum(mask, np.minimum(region_mask(crop), region_mask(res.clip(0, 255).astype(np.uint8))))
     return paste(img, res.clip(0, 255).astype(np.uint8), m, mask)
 
 
 # ---------------- restore ----------------
-def restore(img, face: Face, model="gfpgan_1.4", blend=0.8, weight=0.7) -> np.ndarray:
+def restore(img, face: Face, model="gfpgan_1.4", blend=0.8, weight=0.7, regions=FACE_REGIONS) -> np.ndarray:
     size = sess(model + ".onnx").get_inputs()[0].shape[2]
     size = size if isinstance(size, int) else 512
     crop, m = warp(img, face.kps, T_FFHQ512, size)
@@ -229,7 +240,13 @@ def restore(img, face: Face, model="gfpgan_1.4", blend=0.8, weight=0.7) -> np.nd
     out = sess(model + ".onnx").run(None, feeds)[0][0]
     res = ((out.clip(-1, 1) + 1) / 2).transpose(1, 2, 0)[:, :, ::-1] * 255
     res = cv2.addWeighted(crop.astype(np.float32), 1 - blend, res.astype(np.float32), blend, 0)
-    return paste(img, res.clip(0, 255).astype(np.uint8), m, box_mask(size, 0.3))
+    mask = box_mask(size, 0.3)
+    if regions:  # restrict to face parts: never repaint circlets, helmets, ears, jewellery
+        rm = region_mask(crop, regions)
+        k = max(size // 128, 1) * 2 + 1
+        rm = cv2.GaussianBlur(cv2.erode(rm, np.ones((k, k), np.uint8)), (0, 0), size / 128)
+        mask = np.minimum(mask, rm)
+    return paste(img, res.clip(0, 255).astype(np.uint8), m, mask)
 
 
 def keep_overlays(result, base, face: Face, drop=22, max_chroma=22, size=512) -> np.ndarray:
