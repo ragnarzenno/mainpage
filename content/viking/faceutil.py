@@ -161,28 +161,60 @@ def _emap():
     return numpy_helper.to_array(onnx.load(str(MODELS / "inswapper_128.onnx")).graph.initializer[-1])
 
 
-def swap(img, target: Face, src_emb: np.ndarray, model="hyperswap_1a_256", use_region=True,
-         blur=0.3, pad=(0, 0, 0, 0)) -> np.ndarray:
-    """src_emb: raw (unnormalized) mean arcface embedding of the identity."""
+def _implode(crop, size, k):
+    """pixel boost: split a (size*k)^2 crop into k*k interleaved size^2 tiles."""
+    return crop.reshape(size, k, size, k, -1).transpose(1, 3, 0, 2, 4).reshape(k * k, size, size, -1)
+
+
+def _explode(tiles, size, k):
+    return tiles.reshape(k, k, size, size, -1).transpose(2, 0, 3, 1, 4).reshape(size * k, size * k, -1)
+
+
+def color_match(res, ref, weight_mask, strength=(0.6, 1.0, 1.0)):
+    """Match LAB mean/std of the swapped face to the target crop (lighting/grade of the base image)."""
+    a = cv2.cvtColor(res.astype(np.uint8), cv2.COLOR_BGR2LAB).astype(np.float32)
+    b = cv2.cvtColor(ref.astype(np.uint8), cv2.COLOR_BGR2LAB).astype(np.float32)
+    w = weight_mask[..., None] / (weight_mask.sum() + 1e-6)
+    for c, s in enumerate(strength):
+        ma, mb = (a[..., c:c + 1] * w).sum(), (b[..., c:c + 1] * w).sum()
+        sa = np.sqrt(((a[..., c:c + 1] - ma) ** 2 * w).sum()) + 1e-6
+        sb = np.sqrt(((b[..., c:c + 1] - mb) ** 2 * w).sum())
+        tgt = (a[..., c] - ma) * (sb / sa) + mb
+        a[..., c] = a[..., c] * (1 - s) + tgt * s
+    return cv2.cvtColor(a.clip(0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR).astype(np.float32)
+
+
+def _swap_tile(tile_bgr, model, src_emb):
+    """tile_bgr float 0..255 -> (result bgr 0..255, mask or None)."""
     if model.startswith("hyperswap"):
-        size, tmpl = 256, T_ARC128
-        crop, m = warp(img, target.kps, tmpl, size)
-        x = ((crop[:, :, ::-1].astype(np.float32) / 255) - 0.5) / 0.5
+        x = ((tile_bgr[:, :, ::-1] / 255) - 0.5) / 0.5
         src = (src_emb / np.linalg.norm(src_emb))[None].astype(np.float32)
-        out, omask = sess(model + ".onnx").run(None, {"source": src, "target": x.transpose(2, 0, 1)[None]})
-        res = (out[0].transpose(1, 2, 0) * 0.5 + 0.5).clip(0, 1)[:, :, ::-1] * 255
-        mask = np.minimum(box_mask(size, blur, pad), omask[0, 0].clip(0, 1))
-    else:
-        size, tmpl = 128, T_ARC128
-        crop, m = warp(img, target.kps, tmpl, size)
-        x = crop[:, :, ::-1].astype(np.float32) / 255
-        src = (np.dot(src_emb[None], _emap()) / np.linalg.norm(src_emb)).astype(np.float32)
-        out = sess("inswapper_128.onnx").run(None, {"target": x.transpose(2, 0, 1)[None], "source": src})[0]
-        res = out[0].transpose(1, 2, 0).clip(0, 1)[:, :, ::-1] * 255
-        mask = box_mask(size, blur, pad)
+        out, omask = sess(model + ".onnx").run(None, {"source": src, "target": x.transpose(2, 0, 1)[None].astype(np.float32)})
+        return (out[0].transpose(1, 2, 0) * 0.5 + 0.5).clip(0, 1)[:, :, ::-1] * 255, omask[0, 0].clip(0, 1)
+    x = tile_bgr[:, :, ::-1] / 255
+    src = (np.dot(src_emb[None], _emap()) / np.linalg.norm(src_emb)).astype(np.float32)
+    out = sess("inswapper_128.onnx").run(None, {"target": x.transpose(2, 0, 1)[None].astype(np.float32), "source": src})[0]
+    return out[0].transpose(1, 2, 0).clip(0, 1)[:, :, ::-1] * 255, None
+
+
+def swap(img, target: Face, src_emb: np.ndarray, model="hyperswap_1b_256", use_region=True,
+         blur=0.3, pad=(0, 0, 0, 0), boost: int = 512) -> np.ndarray:
+    """src_emb: raw (unnormalized) mean arcface embedding of the identity.
+    boost: working resolution (multiple of model size) — FaceFusion-style pixel boost."""
+    size = 256 if model.startswith("hyperswap") else 128
+    boost = max(boost, size)
+    k = boost // size
+    crop, m = warp(img, target.kps, T_ARC128, boost)
+    tiles = _implode(crop.astype(np.float32), size, k)
+    outs, masks = zip(*[_swap_tile(t, model, src_emb) for t in tiles])
+    res = _explode(np.stack(outs), size, k)
+    res = color_match(res.clip(0, 255), crop.astype(np.float32), box_mask(boost, 0.6, (10, 10, 25, 10)))
+    mask = box_mask(boost, blur, pad)
+    if masks[0] is not None:
+        mask = np.minimum(mask, _explode(np.stack(masks)[..., None], size, k)[..., 0])
     if use_region:
-        mask = np.minimum(mask, region_mask(res.astype(np.uint8)))
-    return paste(img, res.astype(np.uint8), m, mask)
+        mask = np.minimum(mask, region_mask(res.clip(0, 255).astype(np.uint8)))
+    return paste(img, res.clip(0, 255).astype(np.uint8), m, mask)
 
 
 # ---------------- restore ----------------
