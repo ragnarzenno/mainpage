@@ -224,7 +224,13 @@ def swap(img, target: Face, src_emb: np.ndarray, model="hyperswap_1b_256", use_r
     if relight:
         res = transfer_shading(res, crop.astype(np.float32), relight, sigma=boost / 8)  # broad light only
     if use_region:  # parse BOTH: occluders on the target (circlets, hands, hair) stay untouched
-        mask = np.minimum(mask, np.minimum(region_mask(crop), region_mask(res.clip(0, 255).astype(np.uint8))))
+        rm = np.minimum(region_mask(crop), region_mask(res.clip(0, 255).astype(np.uint8)))
+        # upper-lip zone always comes from the swap: the target's moustache (parsed as hair) must not
+        # survive under the new nose, otherwise it shows as a dark blob below the nostril
+        lip = np.zeros((boost, boost), np.float32)
+        cv2.ellipse(lip, (int(0.5 * boost), int(0.645 * boost)), (int(0.15 * boost), int(0.07 * boost)), 0, 0, 360, 1.0, -1)
+        lip = cv2.GaussianBlur(lip, (0, 0), boost / 40)
+        mask = np.minimum(mask, np.maximum(rm, lip))
     return paste(img, res.clip(0, 255).astype(np.uint8), m, mask)
 
 
