@@ -315,3 +315,23 @@ def film_grain(img, strength=3.0, size=1.0, seed=0) -> np.ndarray:
 def main_face(img, thr=0.6) -> Face | None:
     faces = detect(img, thr)
     return max(faces, key=lambda f: f.box[2] * f.box[3]) if faces else None
+
+
+def even_skin(img, face: Face, size=1024, strength=0.85) -> np.ndarray:
+    """Pull washed-out/desaturated skin patches (glare, pale bands from the base) back to the face's skin tone."""
+    crop, m = warp(img, face.kps, T_FFHQ512, size)
+    lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB).astype(np.float32)
+    skin = region_mask(crop, (1,)) > 0.6
+    if skin.sum() < 500:
+        return img
+    a0, b0, l0 = np.median(lab[..., 1][skin]), np.median(lab[..., 2][skin]), np.median(lab[..., 0][skin])
+    chroma = np.hypot(lab[..., 1] - 128, lab[..., 2] - 128)
+    c0 = np.hypot(a0 - 128, b0 - 128)
+    deficit = np.clip((0.75 * c0 - chroma) / (0.75 * c0 + 1e-6), 0, 1) * skin
+    w = cv2.GaussianBlur(deficit.astype(np.float32), (0, 0), size / 64) * strength
+    # chroma back to median skin tone, luminance of the pale patch pulled slightly toward median
+    lab[..., 1] += (a0 - lab[..., 1]) * w
+    lab[..., 2] += (b0 - lab[..., 2]) * w
+    lab[..., 0] += np.minimum(l0 - lab[..., 0], 0) * w * 0.5
+    out = cv2.cvtColor(lab.clip(0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
+    return paste(img, out, m, box_mask(size, 0.3))

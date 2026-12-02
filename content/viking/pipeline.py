@@ -141,6 +141,7 @@ def finish4k(img, base_img, src, C, long_side=3840, sr="nomos8k_sc_x4", hires_sw
         cands.append(fu.restore(hs, fu.main_face(hs), "gpen_bfr_1024", blend=0.65))
     up = max(cands, key=lambda im: fu.cos(C, fu.embed(im, fu.main_face(im)).nemb))
     # keep_overlays/clarity are opt-in: on 4K they created seams at beard/mask borders
+    up = fu.even_skin(up, fu.main_face(up))
     up = fu.film_grain(up, grain, 1.0)
     return up, fu.cos(C, fu.embed(up, fu.main_face(up)).nemb)
 
