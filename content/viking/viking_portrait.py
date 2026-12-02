@@ -55,8 +55,9 @@ def prep_ref(path: Path) -> bytes:
 def build_prompt(scene: dict, n_faces: int, has_style: bool) -> str:
     face_idx = ", ".join(f"image {i + 1}" for i in range(n_faces))
     parts = [
-        f"Portrait of the exact same man as in {face_idx}: keep his facial identity, "
-        "face shape, eyes, nose, jawline and skin features unchanged and recognizable.",
+        f"Use the face of the man in {face_idx} exactly as it is: same age, same face shape, same skin "
+        "without added wrinkles, same eyes, same nose, same beard color, same hairline. Do not age him, "
+        "no frown, no scowl. Calm, cold, intense direct gaze, mouth closed. Dress him as follows:",
         scene["prompt"],
     ]
     if has_style:

@@ -1,11 +1,11 @@
 {
   "jarl": {
     "title": "Ярл в метель",
-    "prompt": "Brutal 9th-century Norse jarl, close-up chest-up portrait, long braided beard with iron rings, braids with leather bindings, shaved temples, fresh blood rune scar across the forehead, white wolf-fur mantle over dark chainmail, gold Norse brooch, heavy snowstorm, cold blue-grey sky, piercing stare into the camera."
+    "prompt": "Brutal 9th-century Norse jarl, chest-up portrait, beard braided at the chin with iron rings, Norse knotwork tattoo above the ear, white wolf-fur mantle over dark chainmail, gold Norse brooch, heavy snowstorm, cold blue-grey sky, piercing stare into the camera."
   },
   "raid": {
     "title": "Набег",
-    "prompt": "Savage Viking raider in the middle of battle, mud and blood on the face, war paint across the eyes, battered round shield and bearded axe, burning longships and smoke behind, embers flying, rain, orange firelight against dark night, roaring battle cry, medium shot."
+    "prompt": "Viking raider after battle, mud and soot on the face, dark war paint across the eyes, battered round shield and bearded axe, burning longships and smoke behind, embers flying, rain, orange firelight against dark night, medium shot."
   },
   "throne": {
     "title": "На троне",
@@ -17,7 +17,7 @@
   },
   "berserker": {
     "title": "Берсерк",
-    "prompt": "Berserker warrior wearing a wolf-head pelt as a hood, bare scarred shoulders with Norse knotwork tattoos, ash and blood smeared on the face, two axes, frozen forest at dusk, breath steam in the cold air, wild intense eyes, close-up."
+    "prompt": "Berserker warrior wearing a wolf-head pelt as a hood, scarred shoulders with Norse knotwork tattoos, ash smeared on the face, two axes, frozen forest at dusk, breath steam in the cold air, wild intense eyes, close-up."
   },
   "odin": {
     "title": "Взгляд Одина",
