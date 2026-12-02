@@ -222,7 +222,7 @@ def swap(img, target: Face, src_emb: np.ndarray, model="hyperswap_1b_256", use_r
     if masks[0] is not None:
         mask = np.minimum(mask, _explode(np.stack(masks)[..., None], size, k)[..., 0])
     if relight:
-        res = transfer_shading(res, crop.astype(np.float32), relight, sigma=boost / 20)
+        res = transfer_shading(res, crop.astype(np.float32), relight, sigma=boost / 8)  # broad light only
     if use_region:  # parse BOTH: occluders on the target (circlets, hands, hair) stay untouched
         mask = np.minimum(mask, np.minimum(region_mask(crop), region_mask(res.clip(0, 255).astype(np.uint8))))
     return paste(img, res.clip(0, 255).astype(np.uint8), m, mask)
