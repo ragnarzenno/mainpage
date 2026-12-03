@@ -146,6 +146,33 @@ def finish4k(img, base_img, src, C, long_side=3840, sr="nomos8k_sc_x4", hires_sw
     return up, fu.cos(C, fu.embed(up, fu.main_face(up)).nemb)
 
 
+def cmd_finish(a):
+    """4K finish for images that already have the right face (LoRA renders): no identity swap needed."""
+    os.makedirs(a.out, exist_ok=True)
+    have_id = a.work and os.path.exists(f"{a.work}/identity_src.npy")
+    src = np.load(f"{a.work}/identity_src.npy") if have_id else None
+    C = np.load(f"{a.work}/identity_centroid.npy") if have_id else None
+    for b in a.images:
+        img = cv2.imread(b)
+        if fu.main_face(img) is None:
+            print("no face:", b)
+            continue
+        up = fu.upscale(img, "nomos8k_sc_x4", tile=128, overlap=12)
+        h, w = up.shape[:2]
+        if max(h, w) > a.long_side:
+            s = a.long_side / max(h, w)
+            up = cv2.resize(up, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA)
+        if a.swap and have_id:
+            up = fu.swap(up, fu.main_face(up), src, "hyperswap_1b_256", boost=1024, blur=0.4, relight=0.5)
+        up = fu.restore(up, fu.main_face(up), "gpen_bfr_1024", blend=a.gpen)
+        up = fu.even_skin(up, fu.main_face(up))
+        up = fu.film_grain(up, 2.2, 1.0)
+        name = os.path.splitext(os.path.basename(b))[0]
+        cv2.imwrite(f"{a.out}/{name}_4k.jpg", up, [cv2.IMWRITE_JPEG_QUALITY, 95])
+        msg = f" sim {fu.cos(C, fu.embed(up, fu.main_face(up)).nemb):.3f}" if have_id else ""
+        print(f"{name}: {up.shape[1]}x{up.shape[0]}{msg}", flush=True)
+
+
 def cmd_compose(a):
     src = np.load(f"{a.work}/identity_src.npy")
     C = np.load(f"{a.work}/identity_centroid.npy")
@@ -181,8 +208,15 @@ def main():
     c.add_argument("--work", required=True)
     c.add_argument("--k4", action="store_true", help="also produce 4K finish")
     c.add_argument("bases", nargs="+")
+    f = sp.add_parser("finish")
+    f.add_argument("images", nargs="+")
+    f.add_argument("--out", default="final4k")
+    f.add_argument("--work", help="dir with identity_*.npy (optional: scoring / --swap)")
+    f.add_argument("--swap", action="store_true", help="light hi-res identity pass (only if LoRA likeness is weak)")
+    f.add_argument("--gpen", type=float, default=0.5)
+    f.add_argument("--long-side", type=int, default=3840)
     a = ap.parse_args()
-    {"scan": cmd_scan, "pick": cmd_pick, "compose": cmd_compose}[a.cmd](a)
+    {"scan": cmd_scan, "pick": cmd_pick, "compose": cmd_compose, "finish": cmd_finish}[a.cmd](a)
 
 
 if __name__ == "__main__":
