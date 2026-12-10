@@ -1,0 +1,173 @@
+diff --git a/extensions_built_in/diffusion_models/flux2/flux2_klein_model.py b/extensions_built_in/diffusion_models/flux2/flux2_klein_model.py
+index 505d65e..3c73e75 100644
+--- a/extensions_built_in/diffusion_models/flux2/flux2_klein_model.py
++++ b/extensions_built_in/diffusion_models/flux2/flux2_klein_model.py
+@@ -1,3 +1,4 @@
++import os
+ from .flux2_model import Flux2Model
+ from transformers import Qwen3ForCausalLM, Qwen2Tokenizer
+ from toolkit.models.v2.text_encoders.qwen3 import Qwen3TextEncoder
+@@ -39,9 +40,38 @@ class Flux2KleinModel(Flux2Model):
+         self.print_and_status_update("Loading Qwen3")
+ 
+         # load + quantize + offload + placement, all driven by model_config
+-        text_encoder = Qwen3TextEncoder.load(
+-            self.flux2_klein_te_path, subfolder="", **self.component_load_kwargs("te")
+-        )
++        # LOCAL PATCH (16 GB RAM box): AITK_STREAM_LOAD=cuda streams the bf16 TE straight to the GPU
++        # instead of materializing 8 GB in system RAM before quantization
++        if os.environ.get("AITK_STREAM_LOAD"):
++            # safetensors/transformers map shards copy-on-write (commit charge = file size) and segfault
++            # under memory pressure; build an empty model and stream tensors one by one to the GPU
++            import glob
++            from huggingface_hub import snapshot_download
++            from transformers import AutoConfig
++            from .flux2_model import _stream_load_safetensors
++            dev = os.environ["AITK_STREAM_LOAD"]
++            repo = snapshot_download(self.flux2_klein_te_path, local_files_only=True)
++            cfg = AutoConfig.from_pretrained(repo)
++            text_encoder = Qwen3TextEncoder.aitk_from_config(cfg)
++            sd = {}
++            for shard in sorted(glob.glob(os.path.join(repo, "*.safetensors"))):
++                sd.update(_stream_load_safetensors(shard, dev))
++            text_encoder.load_state_dict(sd, strict=False, assign=True)
++            del sd
++            if getattr(cfg, "tie_word_embeddings", False):
++                text_encoder.tie_weights()
++            text_encoder.to(dev, dtype=dtype)
++            text_encoder.requires_grad_(False)  # assign=True leaves params trainable -> autograd graph per encode
++            text_encoder.eval()
++            text_encoder = text_encoder.aitk_post_load(**self.component_load_kwargs("te"))
++            text_encoder.requires_grad_(False)  # quantization re-creates params as trainable
++            # pipeline reads hidden states only; drop the quantized lm_head copy (~0.4 GB VRAM)
++            import torch.nn as _nn
++            text_encoder.lm_head = _nn.Identity()
++        else:
++            text_encoder = Qwen3TextEncoder.load(
++                self.flux2_klein_te_path, subfolder="", **self.component_load_kwargs("te")
++            )
+         flush()
+ 
+         tokenizer = Qwen2Tokenizer.from_pretrained(self.flux2_klein_te_path)
+diff --git a/extensions_built_in/diffusion_models/flux2/flux2_model.py b/extensions_built_in/diffusion_models/flux2/flux2_model.py
+index 1f770fb..6a665f6 100644
+--- a/extensions_built_in/diffusion_models/flux2/flux2_model.py
++++ b/extensions_built_in/diffusion_models/flux2/flux2_model.py
+@@ -55,6 +55,28 @@ FLUX2_TRANSFORMER_FILENAME = "flux2-dev.safetensors"
+ HF_TOKEN = os.getenv("HF_TOKEN", None)
+ 
+ 
++def _stream_load_safetensors(path, device):
++    """LOCAL PATCH: plain sequential reads, one tensor in RAM at a time, no mmap."""
++    import json, struct
++    dt = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32,
++          "F8_E4M3": torch.float8_e4m3fn, "I64": torch.int64, "I32": torch.int32, "U8": torch.uint8}
++    out = {}
++    with open(path, "rb", buffering=0) as f:
++        n = struct.unpack("<Q", f.read(8))[0]
++        header = json.loads(f.read(n))
++        base = 8 + n
++        items = sorted(((k, v) for k, v in header.items() if k != "__metadata__"), key=lambda kv: kv[1]["data_offsets"][0])
++        for k, v in items:
++            a, b = v["data_offsets"]
++            f.seek(base + a)
++            buf = bytearray(b - a)
++            f.readinto(buf)
++            t = torch.frombuffer(buf, dtype=dt[v["dtype"]]).reshape(v["shape"]) if b > a else torch.empty(v["shape"], dtype=dt[v["dtype"]])
++            out[k] = t.to(device)
++            del buf, t
++    return out
++
++
+ class Flux2Model(BaseModel):
+     arch = "flux2"
+     flux2_te_type: str = "mistral"  # "mistral" or "qwen"
+@@ -135,13 +157,20 @@ class Flux2Model(BaseModel):
+                 token=HF_TOKEN,
+             )
+ 
+-        transformer_state_dict = load_file(transformer_path, device="cpu")
++        if os.environ.get("AITK_STREAM_LOAD"):
++            # LOCAL PATCH (16 GB RAM box): safetensors maps the file copy-on-write on Windows, which charges
++            # the whole 7.75 GB to the commit limit on top of the RAM copy; read tensor by tensor to the GPU
++            transformer_state_dict = _stream_load_safetensors(transformer_path, os.environ["AITK_STREAM_LOAD"])
++        else:
++            transformer_state_dict = load_file(transformer_path, device="cpu")
+         transformer = Flux2.load_from_state_dict(
+             transformer_state_dict, dtype, config=self.get_flux2_params()
+         )
+ 
+         # quantize + offload + placement, all driven by model_config
+         transformer.aitk_post_load(**self.component_load_kwargs("transformer"))
++        # LOCAL PATCH (16 GB RAM box): drop the 7.75 GB bf16 state dict before the TE load
++        del transformer_state_dict
+         flush()
+ 
+         text_encoder, tokenizer = self.load_te()
+@@ -414,7 +443,9 @@ class Flux2Model(BaseModel):
+         return noise_pred
+ 
+     def get_prompt_embeds(self, prompt: str) -> PromptEmbeds:
+-        if self.pipeline.text_encoder.device != self.device_torch:
++        # LOCAL PATCH: 'cuda' vs 'cuda:0' compared unequal and triggered a .to() that quanto QLinear can't swap
++        _a, _b = torch.device(self.pipeline.text_encoder.device), torch.device(self.device_torch)
++        if (_a.type, _a.index or 0) != (_b.type, _b.index or 0):
+             self.pipeline.text_encoder.to(self.device_torch)
+ 
+         prompt_embeds, prompt_embeds_mask = self.pipeline.encode_prompt(
+diff --git a/extensions_built_in/diffusion_models/flux2/src/pipeline.py b/extensions_built_in/diffusion_models/flux2/src/pipeline.py
+index fd7e619..b1ed301 100644
+--- a/extensions_built_in/diffusion_models/flux2/src/pipeline.py
++++ b/extensions_built_in/diffusion_models/flux2/src/pipeline.py
+@@ -188,12 +188,15 @@ class Flux2Pipeline(DiffusionPipeline):
+         input_ids = torch.cat(all_input_ids, dim=0).to(device)
+         attention_mask = torch.cat(all_attention_masks, dim=0).to(device)
+ 
+-        output = self.text_encoder(
+-            input_ids=input_ids,
+-            attention_mask=attention_mask,
+-            output_hidden_states=True,
+-            use_cache=False,
+-        )
++        # only hidden states are used: run the inner model, skip lm_head/logits
++        _te = getattr(self.text_encoder, "model", self.text_encoder)
++        with torch.no_grad():
++            output = _te(
++                input_ids=input_ids,
++                attention_mask=attention_mask,
++                output_hidden_states=True,
++                use_cache=False,
++            )
+ 
+         out = torch.stack([output.hidden_states[k] for k in OUTPUT_LAYERS_QWEN3], dim=1)
+         prompt_embeds = rearrange(out, "b c l d -> b l (c d)")
+diff --git a/toolkit/dataloader_mixins.py b/toolkit/dataloader_mixins.py
+index 8b857da..858bafd 100644
+--- a/toolkit/dataloader_mixins.py
++++ b/toolkit/dataloader_mixins.py
+@@ -41,7 +41,7 @@ from torchvision.transforms import functional as TF
+ 
+ from toolkit.train_tools import get_torch_dtype
+ 
+-TEXT_EMBED_CACHE_BATCH = 16  # prompts per text-encoder forward when caching
++TEXT_EMBED_CACHE_BATCH = int(os.environ.get("AITK_TE_CACHE_BATCH", 16))  # prompts per text-encoder forward when caching (LOCAL PATCH: env override)
+ 
+ if TYPE_CHECKING:
+     from toolkit.data_loader import AiToolkitDataset
+diff --git a/toolkit/models/base_model.py b/toolkit/models/base_model.py
+index a8d54bb..dcd8311 100644
+--- a/toolkit/models/base_model.py
++++ b/toolkit/models/base_model.py
+@@ -1705,6 +1705,12 @@ class BaseModel:
+         # save current state first
+         self.save_device_state()
+ 
++        # LOCAL PATCH (16 GB RAM box): VRAM fits everything, system RAM does not; moving the quantized
++        # transformer + TE to the CPU for latent caching crashes, so leave them where they are
++        if os.environ.get("AITK_STREAM_LOAD") and device_state_preset in ['cache_latents', 'cache_text_encoder']:
++            self.vae.to(self.vae_device_torch)
++            return
++
+         active_modules = []
+         training_modules = []
+         if device_state_preset in ['cache_latents']:
