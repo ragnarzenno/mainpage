@@ -5,19 +5,19 @@
   },
   "raid": {
     "title": "Набег",
-    "prompt": "Viking raider after battle, mud and soot on the face, dark war paint across the eyes, battered round shield and bearded axe, burning longships and smoke behind, embers flying, rain, orange firelight against dark night, medium shot."
+    "prompt": "Viking raider, burning longships and smoke behind, embers flying, rain, orange firelight against dark night, close-up portrait, face clearly visible."
   },
   "throne": {
     "title": "На троне",
-    "prompt": "Viking king seated on a carved wooden throne in a dark longhouse, bear pelt on the shoulders, iron crown, rings of hack-silver, sword across the knees, flickering hearth fire, smoke beams through roof gaps, ravens on the throne, calm menacing gaze, low camera angle."
+    "prompt": "Viking king seated on a carved wooden throne in a dark longhouse, bear pelt on the shoulders, iron crown, rings of hack-silver, flickering hearth fire, smoke beams through roof gaps, ravens on the throne, calm menacing gaze, low camera angle."
   },
   "fjord": {
     "title": "Нос драккара",
-    "prompt": "Viking warlord standing at the dragon-headed prow of a longship crossing a stormy fjord, wind in the hair and beard, spray of icy water, wet leather and chainmail, steep black cliffs and low storm clouds, rim light from a break in the clouds, wide cinematic shot, face clearly visible."
+    "prompt": "Viking warlord standing at the dragon-headed prow of a longship crossing a stormy fjord, wind in the hair and beard, spray of icy water, wet leather and chainmail, steep black cliffs and low storm clouds, rim light from a break in the clouds, chest-up portrait, face clearly visible."
   },
   "berserker": {
     "title": "Берсерк",
-    "prompt": "Berserker warrior wearing a wolf-head pelt as a hood, scarred shoulders with Norse knotwork tattoos, ash smeared on the face, two axes, frozen forest at dusk, breath steam in the cold air, wild intense eyes, close-up."
+    "prompt": "Berserker warrior wearing a wolf-head pelt as a hood, scarred shoulders with Norse knotwork tattoos, frozen forest at dusk, breath steam in the cold air, wild intense eyes, close-up."
   },
   "odin": {
     "title": "Взгляд Одина",

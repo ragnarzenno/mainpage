@@ -1,5 +1,6 @@
-# DRAFT: person LoRA on FLUX.2 klein base 4B for 16 GB VRAM (RTX 5060 Ti).
-# Check keys against ai-toolkit/config/examples/*klein* in the installed version before the first run.
+# Person LoRA on FLUX.2 klein base 4B for 16 GB VRAM (RTX 5060 Ti).
+# Keys checked against ai-toolkit 636907d: no klein file in config/examples, so model/train keys follow
+# the UI preset for arch flux2_klein_4b (extensions_built_in/diffusion_models/ui.tsx).
 job: extension
 config:
   name: rgnrr_klein4b_v1
@@ -21,15 +22,17 @@ config:
           caption_ext: txt
           caption_dropout_rate: 0.05
           cache_latents_to_disk: true
-          resolution: [512, 768]             # 1024 only if VRAM allows
+          resolution: [512, 768]             # 1024 only if VRAM allows; OOM -> [512] and rank 16
       train:
         batch_size: 1
         steps: 2000                          # pick best checkpoint by samples, usually 1000-1750
         gradient_accumulation_steps: 2
         train_unet: true
         train_text_encoder: false
+        unload_text_encoder: false
         gradient_checkpointing: true
         noise_scheduler: flowmatch
+        timestep_type: weighted              # UI preset for flux2_klein_4b
         optimizer: adamw8bit
         lr: 1e-4
         dtype: bf16
@@ -37,7 +40,11 @@ config:
         name_or_path: black-forest-labs/FLUX.2-klein-base-4B
         arch: flux2_klein_4b
         quantize: true
+        qtype: qfloat8
+        quantize_te: true
         low_vram: true
+        model_kwargs:
+          match_target_res: false
       sample:
         sampler: flowmatch
         sample_every: 250
