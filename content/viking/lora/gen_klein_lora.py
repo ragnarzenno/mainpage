@@ -66,7 +66,7 @@ def build(make, folder, device, dtype):
 
 
 def prompt_for(a, name):
-    return f"photo of {a.trigger} man, bald head, ginger beard. {SCENES[name]['prompt']} {STYLE}"
+    return f"photo of {a.trigger} man, {a.look}. {SCENES[name]['prompt']} {a.extra} {STYLE}"
 
 
 def run_lowmem(a, out):
@@ -130,6 +130,8 @@ def main():
     ap.add_argument("--lora", required=True)
     ap.add_argument("--trigger", default="rgnrr")
     ap.add_argument("--scale", type=float, default=1.0, help="LoRA strength")
+    ap.add_argument("--extra", default="", help="words added after the scene (pose, angle, expression)")
+    ap.add_argument("--look", default="bald head, ginger beard", help="appearance words after the trigger")
     ap.add_argument("--scenes", nargs="*", default=list(SCENES))
     ap.add_argument("--seeds", type=int, default=4)
     ap.add_argument("--seed0", type=int, default=1000, help="first seed")
