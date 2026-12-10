@@ -163,7 +163,7 @@ def cmd_finish(a):
             s = a.long_side / max(h, w)
             up = cv2.resize(up, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA)
         if a.swap and have_id:
-            up = fu.swap(up, fu.main_face(up), src, "hyperswap_1b_256", boost=1024, blur=0.4, relight=0.5)
+            up = fu.swap(up, fu.main_face(up), src, "hyperswap_1b_256", boost=1024, blur=a.swap_blur, relight=a.relight)
         up = fu.restore(up, fu.main_face(up), "gpen_bfr_1024", blend=a.gpen)
         up = fu.even_skin(up, fu.main_face(up))
         up = fu.film_grain(up, 2.2, 1.0)
@@ -213,6 +213,8 @@ def main():
     f.add_argument("--out", default="final4k")
     f.add_argument("--work", help="dir with identity_*.npy (optional: scoring / --swap)")
     f.add_argument("--swap", action="store_true", help="light hi-res identity pass (only if LoRA likeness is weak)")
+    f.add_argument("--swap-blur", type=float, default=0.4, help="swap mask edge softness; 0.8 hides the face/ear seam")
+    f.add_argument("--relight", type=float, default=0.5, help="move scene lighting onto the swapped face")
     f.add_argument("--gpen", type=float, default=0.5)
     f.add_argument("--long-side", type=int, default=3840)
     a = ap.parse_args()
